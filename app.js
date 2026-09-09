@@ -280,7 +280,7 @@ function renderPreview(rows) {
     var card = document.createElement('div');
     card.className = 'entry-card';
 
-    // 1行目: 日付 + 現場（編集可） + confidenceバッジ
+    // 1行目: 日付 + 現場（編集可）
     var row1 = document.createElement('div');
     row1.className = 'entry-row1';
 
@@ -291,14 +291,9 @@ function renderPreview(rows) {
 
     row1.appendChild(makeEditableSpan(row.site, index, 'site', 'entry-site'));
 
-    var badge = document.createElement('span');
-    badge.className = 'badge ' + (row.confidence || 'high');
-    badge.textContent = row.confidence || '';
-    row1.appendChild(badge);
-
     card.appendChild(row1);
 
-    // 2行目: 始業〜終業（編集可） + notes/元のアイコンボタン
+    // 2行目: 始業〜終業（編集可） + 元メッセージを見るボタン（右側）
     var row2 = document.createElement('div');
     row2.className = 'entry-row2';
 
@@ -309,13 +304,35 @@ function renderPreview(rows) {
     timeSpan.appendChild(makeEditableSpan(row.end, index, 'end', 'entry-end'));
     row2.appendChild(timeSpan);
 
+    var detailBox = null;
+    if (row.source) {
+      var sourceBtn = document.createElement('button');
+      sourceBtn.className = 'icon-btn';
+      sourceBtn.title = '判断根拠の元メッセージを見る';
+      sourceBtn.textContent = '🔍';
+      sourceBtn.addEventListener('click', function () {
+        detailBox.classList.toggle('visible');
+      });
+      row2.appendChild(sourceBtn);
+    }
+    card.appendChild(row2);
+
+    // 3行目: confidenceバッジ + 移動距離（編集可） + 会社ボタン + 戻すボタン
+    var row3 = document.createElement('div');
+    row3.className = 'entry-row3';
+
+    var badge = document.createElement('span');
+    badge.className = 'badge ' + (row.confidence || 'high');
+    badge.textContent = row.confidence || '';
+    row3.appendChild(badge);
+
     var travelWrap = document.createElement('span');
     travelWrap.className = 'entry-travel';
     travelWrap.title = '位置情報タイムラインから推定した当日の移動距離（クリックして編集できます）';
     travelWrap.appendChild(document.createTextNode('🚗 '));
     travelWrap.appendChild(makeEditableTravelSpan(row));
     travelWrap.appendChild(document.createTextNode('km'));
-    row2.appendChild(travelWrap);
+    row3.appendChild(travelWrap);
 
     var iconGroup = document.createElement('span');
     iconGroup.className = 'entry-icons';
@@ -350,19 +367,8 @@ function renderPreview(rows) {
     });
     iconGroup.appendChild(restoreBtn);
 
-    var detailBox = null;
-    if (row.source) {
-      var sourceBtn = document.createElement('button');
-      sourceBtn.className = 'icon-btn';
-      sourceBtn.title = '判断根拠の元メッセージを見る';
-      sourceBtn.textContent = '🔍';
-      sourceBtn.addEventListener('click', function () {
-        detailBox.classList.toggle('visible');
-      });
-      iconGroup.appendChild(sourceBtn);
-    }
-    row2.appendChild(iconGroup);
-    card.appendChild(row2);
+    row3.appendChild(iconGroup);
+    card.appendChild(row3);
 
     // notesは短い文言なので常時表示（あれば）
     if (row.notes) {
@@ -518,6 +524,20 @@ function setupPwaInstall() {
   }
 }
 
+/**
+ * Androidの場合のみ、端末の位置情報設定画面への直接リンクを表示する。
+ * intentスキームでは「位置情報」トップ設定までしか開けない（Googleの
+ * タイムライン設定は非公開のActivityのため直接ジャンプできない）ので、
+ * その先（位置情報サービス→タイムライン→エクスポート）はhint-textの
+ * 文言で案内する。
+ */
+function setupAndroidLocationSettingsShortcut() {
+  var isAndroid = /Android/.test(navigator.userAgent);
+  if (!isAndroid) return;
+  var link = document.getElementById('android-location-settings-link');
+  if (link) link.classList.add('visible');
+}
+
 // ===== 初期化 =====
 document.addEventListener('DOMContentLoaded', function () {
   fileInput = document.getElementById('file-input');
@@ -577,4 +597,5 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   setupPwaInstall();
+  setupAndroidLocationSettingsShortcut();
 });

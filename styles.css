@@ -89,6 +89,24 @@ label {
   max-width: 100%;
 }
 
+.hint-text {
+  margin-top: 0.5em;
+  font-size: 0.8em;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.settings-shortcut-link {
+  display: none;
+  margin-top: 0.5em;
+  font-size: 0.85em;
+  font-weight: 600;
+  color: var(--accent);
+  text-decoration: none;
+}
+.settings-shortcut-link.visible { display: inline-block; }
+.settings-shortcut-link:hover { text-decoration: underline; }
+
 input[type="month"] {
   font-family: inherit;
   font-size: 0.95em;
@@ -170,7 +188,7 @@ button.secondary:hover:not(:disabled) { background: #eef1ff; }
 #install-banner { display: none; padding: 1em 1.4em; align-items: center; justify-content: space-between; gap: 1em; }
 #install-banner.visible { display: flex; }
 
-/* ===== プレビューカード（2行コンパクト） ===== */
+/* ===== プレビューカード（3行構成） ===== */
 #preview-list { display: flex; flex-direction: column; gap: 0.7em; }
 
 .entry-card {
@@ -180,12 +198,13 @@ button.secondary:hover:not(:disabled) { background: #eef1ff; }
   background: #fff;
 }
 
-.entry-row1, .entry-row2 {
+.entry-row1, .entry-row2, .entry-row3 {
   display: flex;
   align-items: center;
   gap: 0.6em;
+  flex-wrap: wrap;
 }
-.entry-row1 { margin-bottom: 0.4em; }
+.entry-row1, .entry-row2 { margin-bottom: 0.4em; }
 
 .entry-date {
   font-size: 0.85em;
