@@ -44,6 +44,16 @@
           <button id="extract-button">抽出開始</button>
         </div>
       </div>
+      <div class="field-row">
+        <div class="field" style="flex: 1; min-width: 220px;">
+          <label>Googleタイムライン（位置情報・任意）</label>
+          <div class="dropzone" id="location-dropzone">
+            <input type="file" id="location-file-input" accept=".json">
+            <span id="location-dropzone-label">タイムラインのJSONファイルをドラッグ、またはクリックして選択（現場間の移動距離を自動計算します）</span>
+            <div class="filename" id="location-filename-display"></div>
+          </div>
+        </div>
+      </div>
       <div id="status"></div>
     </div>
 
@@ -54,6 +64,7 @@
         <span class="badge medium">medium</span>
         <span class="badge low">low</span>
         <span>現場・始業・終業のセルはクリックして直接編集できます</span>
+        <span>🚗 は位置情報タイムラインから推定した当日の移動距離です</span>
       </div>
       <div id="preview-list"></div>
       <div class="actions">

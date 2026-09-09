@@ -229,6 +229,17 @@ button.secondary:hover:not(:disabled) { background: #eef1ff; }
   background: #f0f2fc;
 }
 
+.entry-travel {
+  font-size: 0.82em;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: #f0f2fc;
+  border-radius: 6px;
+  padding: 0.15em 0.5em;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .entry-icons { display: flex; gap: 0.3em; flex-shrink: 0; }
 .icon-btn {
   background: transparent;

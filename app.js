@@ -76,6 +76,106 @@ var extractedRows = [];
 var currentTargetMonth = '';
 
 var fileInput, dropzone, dropzoneLabel, filenameDisplay;
+var locationFileInput, locationDropzone, locationDropzoneLabel, locationFilenameDisplay;
+
+// ===== Googleタイムライン（位置情報）による移動距離推定 =====
+// パース済みの「移動」セグメントのみを保持する（滞在セグメントは距離計算に不要）。
+// 要素: { start: Date, end: Date, distanceMeters: number }
+var locationActivities = null;
+
+/**
+ * Googleタイムラインのエクスポート（Timeline.json）から「移動」セグメントだけを
+ * 取り出す。フォーマットは semanticSegments 配列で、各要素が visit（滞在）/
+ * activity（移動）/ timelinePath のいずれか一つを持つ。activity には
+ * distanceMeters （Google側で推定済みの移動距離）が入っている。
+ *
+ * このフォーマットはGoogle側の仕様変更で過去に一度変わった実績があるため、
+ * 想定と異なる構造でも例外を投げずスキップする（壊れたファイルで全体が
+ * 止まらないようにするため）。
+ */
+function extractLocationActivities(data) {
+  var segs = (data && data.semanticSegments) || [];
+  var result = [];
+  for (var i = 0; i < segs.length; i++) {
+    var seg = segs[i];
+    if (!seg || !seg.activity || typeof seg.activity.distanceMeters !== 'number') continue;
+    var start = new Date(seg.startTime);
+    var end = new Date(seg.endTime);
+    if (isNaN(start.getTime()) || isNaN(end.getTime())) continue;
+    result.push({ start: start, end: end, distanceMeters: seg.activity.distanceMeters });
+  }
+  return result;
+}
+
+/**
+ * 抽出結果の1行（date: "YYYY-MM-DD", start/end: "HH:MM"、日本時間前提）に対し、
+ * その勤務時間帯と重なる「移動」セグメントの距離を合算してkm単位で返す。
+ * 位置情報データが未アップロード、または時刻が不正な行は null を返す
+ * （0kmとの区別のため。0kmは「データはあるが移動が無かった」ことを表す）。
+ */
+function computeTravelKmForRow(row) {
+  if (!locationActivities || !row.date || !row.start || !row.end) return null;
+  var workStart = new Date(row.date + 'T' + row.start + ':00+09:00');
+  var workEnd = new Date(row.date + 'T' + row.end + ':00+09:00');
+  if (isNaN(workStart.getTime()) || isNaN(workEnd.getTime())) return null;
+
+  var totalMeters = 0;
+  for (var i = 0; i < locationActivities.length; i++) {
+    var act = locationActivities[i];
+    // 区間が少しでも重なっていれば対象にする
+    if (act.start < workEnd && act.end > workStart) {
+      totalMeters += act.distanceMeters;
+    }
+  }
+  return Math.round(totalMeters / 100) / 10; // km, 小数点1桁
+}
+
+/** 位置情報データがあれば、全抽出行に travelKm を計算して付与する */
+function applyTravelDistances() {
+  if (!locationActivities) return;
+  extractedRows.forEach(function (row) {
+    row.travelKm = computeTravelKmForRow(row);
+  });
+}
+
+function updateLocationFilenameDisplay() {
+  if (locationFileInput.files.length) {
+    locationFilenameDisplay.textContent = '選択中: ' + locationFileInput.files[0].name;
+    locationDropzoneLabel.style.display = 'none';
+  }
+}
+
+function handleLocationFileSelected() {
+  if (!locationFileInput.files.length) return;
+  updateLocationFilenameDisplay();
+
+  var file = locationFileInput.files[0];
+  setStatus('位置情報ファイルを解析しています（ファイルが大きい場合、数秒かかることがあります）...', 'loading');
+
+  var reader = new FileReader();
+  reader.onload = function (e) {
+    try {
+      var data = JSON.parse(e.target.result);
+      locationActivities = extractLocationActivities(data);
+      if (!locationActivities.length) {
+        setStatus('位置情報ファイルを読み込みましたが、移動区間のデータが見つかりませんでした。ファイル形式が想定と異なる可能性があります。', 'warning');
+        return;
+      }
+      setStatus('位置情報ファイルを解析しました（移動区間: ' + locationActivities.length + '件）。', 'success');
+      if (extractedRows.length) {
+        applyTravelDistances();
+        renderPreview(extractedRows);
+      }
+    } catch (err) {
+      locationActivities = null;
+      setStatus('位置情報ファイルの解析に失敗しました: ' + err.message, 'error');
+    }
+  };
+  reader.onerror = function () {
+    setStatus('位置情報ファイルの読み込みに失敗しました。', 'error');
+  };
+  reader.readAsText(file, 'utf-8');
+}
 
 function setStatus(message, kind) {
   var el = document.getElementById('status');
@@ -119,6 +219,7 @@ function handleUpload() {
       .then(function (rows) {
         document.getElementById('extract-button').disabled = false;
         extractedRows = rows;
+        applyTravelDistances();
         renderPreview(rows);
         var modelName = describeModel(lastMeta);
         var msg = '抽出が完了しました（' + rows.length + '件・使用モデル: ' + modelName + '）。';
@@ -185,6 +286,14 @@ function renderPreview(rows) {
     timeSpan.appendChild(document.createTextNode(' 〜 '));
     timeSpan.appendChild(makeEditableSpan(row.end, index, 'end', 'entry-end'));
     row2.appendChild(timeSpan);
+
+    if (row.travelKm !== undefined && row.travelKm !== null) {
+      var travelSpan = document.createElement('span');
+      travelSpan.className = 'entry-travel';
+      travelSpan.title = '位置情報タイムラインから推定した当日の移動距離';
+      travelSpan.textContent = '🚗 ' + row.travelKm + 'km';
+      row2.appendChild(travelSpan);
+    }
 
     var iconGroup = document.createElement('span');
     iconGroup.className = 'entry-icons';
@@ -378,6 +487,28 @@ document.addEventListener('DOMContentLoaded', function () {
     if (e.dataTransfer.files.length) {
       fileInput.files = e.dataTransfer.files;
       updateFilenameDisplay();
+    }
+  });
+
+  locationFileInput = document.getElementById('location-file-input');
+  locationDropzone = document.getElementById('location-dropzone');
+  locationDropzoneLabel = document.getElementById('location-dropzone-label');
+  locationFilenameDisplay = document.getElementById('location-filename-display');
+
+  locationFileInput.addEventListener('change', handleLocationFileSelected);
+  locationDropzone.addEventListener('dragover', function (e) {
+    e.preventDefault();
+    locationDropzone.classList.add('dragover');
+  });
+  locationDropzone.addEventListener('dragleave', function () {
+    locationDropzone.classList.remove('dragover');
+  });
+  locationDropzone.addEventListener('drop', function (e) {
+    e.preventDefault();
+    locationDropzone.classList.remove('dragover');
+    if (e.dataTransfer.files.length) {
+      locationFileInput.files = e.dataTransfer.files;
+      handleLocationFileSelected();
     }
   });
 
