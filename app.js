@@ -250,6 +250,28 @@ function makeEditableSpan(value, rowIndex, field, className) {
   return span;
 }
 
+/**
+ * 移動距離（travelKm）用の編集可能スパン。数値以外・空欄の入力を許容し、
+ * 空欄なら travelKm を null（＝未計算/データなし）に戻す。
+ */
+function makeEditableTravelSpan(row) {
+  var span = document.createElement('span');
+  span.className = 'entry-travel-value';
+  span.contentEditable = 'true';
+  span.textContent = (row.travelKm === undefined || row.travelKm === null) ? '' : String(row.travelKm);
+  span.addEventListener('blur', function () {
+    var text = span.textContent.trim();
+    if (text === '') {
+      row.travelKm = null;
+    } else {
+      var num = Number(text);
+      row.travelKm = isNaN(num) ? row.travelKm : num;
+    }
+    span.textContent = (row.travelKm === undefined || row.travelKm === null) ? '' : String(row.travelKm);
+  });
+  return span;
+}
+
 function renderPreview(rows) {
   var list = document.getElementById('preview-list');
   list.innerHTML = '';
@@ -287,16 +309,46 @@ function renderPreview(rows) {
     timeSpan.appendChild(makeEditableSpan(row.end, index, 'end', 'entry-end'));
     row2.appendChild(timeSpan);
 
-    if (row.travelKm !== undefined && row.travelKm !== null) {
-      var travelSpan = document.createElement('span');
-      travelSpan.className = 'entry-travel';
-      travelSpan.title = '位置情報タイムラインから推定した当日の移動距離';
-      travelSpan.textContent = '🚗 ' + row.travelKm + 'km';
-      row2.appendChild(travelSpan);
-    }
+    var travelWrap = document.createElement('span');
+    travelWrap.className = 'entry-travel';
+    travelWrap.title = '位置情報タイムラインから推定した当日の移動距離（クリックして編集できます）';
+    travelWrap.appendChild(document.createTextNode('🚗 '));
+    travelWrap.appendChild(makeEditableTravelSpan(row));
+    travelWrap.appendChild(document.createTextNode('km'));
+    row2.appendChild(travelWrap);
 
     var iconGroup = document.createElement('span');
     iconGroup.className = 'entry-icons';
+
+    var companyBtn = document.createElement('button');
+    companyBtn.type = 'button';
+    companyBtn.className = 'icon-btn';
+    companyBtn.title = '事業用車で会社のみ往復した場合に、現場名を「会社」・移動距離を10kmに設定します';
+    companyBtn.textContent = '🏢会社';
+    companyBtn.addEventListener('click', function () {
+      if (row._preCompany === undefined) {
+        row._preCompany = { site: row.site, travelKm: row.travelKm };
+      }
+      row.site = '会社';
+      row.travelKm = 10;
+      renderPreview(extractedRows);
+    });
+    iconGroup.appendChild(companyBtn);
+
+    var restoreBtn = document.createElement('button');
+    restoreBtn.type = 'button';
+    restoreBtn.className = 'icon-btn';
+    restoreBtn.title = '「会社」ボタンを押す前の現場名・移動距離（抽出結果）に戻します';
+    restoreBtn.textContent = '↩️戻す';
+    restoreBtn.disabled = (row._preCompany === undefined);
+    restoreBtn.addEventListener('click', function () {
+      if (row._preCompany === undefined) return;
+      row.site = row._preCompany.site;
+      row.travelKm = row._preCompany.travelKm;
+      row._preCompany = undefined;
+      renderPreview(extractedRows);
+    });
+    iconGroup.appendChild(restoreBtn);
 
     var detailBox = null;
     if (row.source) {
