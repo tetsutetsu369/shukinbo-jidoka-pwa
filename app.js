@@ -79,9 +79,42 @@ var fileInput, dropzone, dropzoneLabel, filenameDisplay;
 var locationFileInput, locationDropzone, locationDropzoneLabel, locationFilenameDisplay;
 
 // ===== Googleタイムライン（位置情報）による移動距離推定 =====
-// パース済みの「移動」セグメントのみを保持する（滞在セグメントは距離計算に不要）。
+// パース済みの「移動」セグメントを保持する。
 // 要素: { start: Date, end: Date, distanceMeters: number }
 var locationActivities = null;
+// パース済みの「滞在」セグメント。自宅の出発・帰宅を特定するために保持する。
+// 要素: { start: Date, end: Date, placeId: string|null, semanticType: string|null }
+var locationVisits = null;
+// 自宅と判定した場所の placeId（滞在の semanticType が INFERRED_HOME / HOME の
+// もののうち最も頻出の placeId）。判定できなければ null で、その場合は
+// 従来どおり勤務時間帯だけで計算する。
+var homePlaceId = null;
+// 自宅の固定設定（この端末の localStorage にのみ保存する。自宅の座標を
+// コードやサーバーには置かない）。{ lat, lng, radiusM } / 未固定なら null。
+// 固定がある場合は placeId ではなく「中心から radiusM 以内」で自宅滞在を判定する
+// （自宅の placeId が複数に割れている実データが確認されたため）。
+var HOME_FIX_STORAGE_KEY = 'shukinbo_home_fix_v1';
+var HOME_FIX_RADIUS_M = 200;
+var homeFix = loadHomeFix();
+// 直近に読み込んだタイムラインから自動判定した自宅の中心座標。
+// 「自宅を固定する」ボタンはこの値を固定する。
+var detectedHomeCenter = null;
+
+function loadHomeFix() {
+  try {
+    var raw = localStorage.getItem(HOME_FIX_STORAGE_KEY);
+    if (!raw) return null;
+    var o = JSON.parse(raw);
+    if (!o || typeof o.lat !== 'number' || typeof o.lng !== 'number') return null;
+    return {
+      lat: o.lat,
+      lng: o.lng,
+      radiusM: typeof o.radiusM === 'number' ? o.radiusM : HOME_FIX_RADIUS_M
+    };
+  } catch (e) {
+    return null;
+  }
+}
 
 /**
  * Googleタイムラインのエクスポート（Timeline.json）から「移動」セグメントだけを
@@ -108,8 +141,167 @@ function extractLocationActivities(data) {
 }
 
 /**
+ * Timeline.json から「滞在」セグメントを取り出す。自宅の滞在を特定し、
+ * 「家を出てから家に帰るまで」の集計区間を決めるために使う。
+ * 想定と異なる構造の要素は例外を投げずスキップする（移動側と同じ方針）。
+ */
+function extractLocationVisits(data) {
+  var segs = (data && data.semanticSegments) || [];
+  var result = [];
+  for (var i = 0; i < segs.length; i++) {
+    var seg = segs[i];
+    if (!seg || !seg.visit) continue;
+    var start = new Date(seg.startTime);
+    var end = new Date(seg.endTime);
+    if (isNaN(start.getTime()) || isNaN(end.getTime())) continue;
+    var tc = seg.visit.topCandidate || {};
+    var latLng = parsePlaceLatLng(tc.placeLocation);
+    result.push({
+      start: start,
+      end: end,
+      placeId: tc.placeId || null,
+      semanticType: tc.semanticType || null,
+      lat: latLng ? latLng.lat : null,
+      lng: latLng ? latLng.lng : null
+    });
+  }
+  return result;
+}
+
+/**
+ * 自宅の placeId を判定する。semanticType が INFERRED_HOME / HOME の滞在の
+ * placeId のうち最も頻出のものを自宅とする。semanticType が付いていない
+ * 日でも、同じ placeId の滞在であれば自宅滞在として扱えるようにするため、
+ * 判定は semanticType ではなく placeId で行う。
+ */
+function detectHomePlaceId(visits) {
+  var counts = {};
+  var best = null;
+  var bestCount = 0;
+  for (var i = 0; i < visits.length; i++) {
+    var v = visits[i];
+    if (!v.placeId) continue;
+    if (v.semanticType !== 'INFERRED_HOME' && v.semanticType !== 'HOME') continue;
+    counts[v.placeId] = (counts[v.placeId] || 0) + 1;
+    if (counts[v.placeId] > bestCount) {
+      bestCount = counts[v.placeId];
+      best = v.placeId;
+    }
+  }
+  return best;
+}
+
+/**
+ * visit.topCandidate.placeLocation から緯度経度を取り出す。
+ * 形式は { latLng: "34.30°, 133.84°" } のような文字列（度記号つき）。
+ * "geo:34.30,133.84" 形式の文字列が来ても拾えるよう、数値の組を正規表現で抜く。
+ */
+function parsePlaceLatLng(placeLocation) {
+  if (!placeLocation) return null;
+  var text = '';
+  if (typeof placeLocation === 'string') {
+    text = placeLocation;
+  } else if (typeof placeLocation.latLng === 'string') {
+    text = placeLocation.latLng;
+  }
+  var m = text.match(/-?\d+\.\d+/g);
+  if (!m || m.length < 2) return null;
+  var lat = parseFloat(m[0]);
+  var lng = parseFloat(m[1]);
+  if (isNaN(lat) || isNaN(lng)) return null;
+  return { lat: lat, lng: lng };
+}
+
+/** 2点間の距離（メートル、ハバーサイン） */
+function distanceMetersBetween(lat1, lng1, lat2, lng2) {
+  var R = 6371000;
+  var dLat = (lat2 - lat1) * Math.PI / 180;
+  var dLng = (lng2 - lng1) * Math.PI / 180;
+  var a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+    + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180)
+    * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+/**
+ * その滞在が自宅滞在かどうか。
+ * 固定設定がある場合: 固定した中心から radiusM 以内（placeId・semanticType不問）。
+ * 固定が無い場合: 自動判定した自宅 placeId と一致する滞在。
+ */
+function isHomeVisit(v) {
+  if (homeFix) {
+    if (v.lat === null || v.lng === null) return false;
+    return distanceMetersBetween(v.lat, v.lng, homeFix.lat, homeFix.lng) <= homeFix.radiusM;
+  }
+  return !!homePlaceId && v.placeId === homePlaceId;
+}
+
+/**
+ * 自動判定した自宅の中心座標。最も頻出の自宅 placeId の滞在の座標の平均。
+ * 固定する際の値として使う。判定できなければ null。
+ */
+function detectHomeCenter(visits) {
+  var pid = detectHomePlaceId(visits);
+  if (!pid) return null;
+  var sumLat = 0;
+  var sumLng = 0;
+  var n = 0;
+  for (var i = 0; i < visits.length; i++) {
+    var v = visits[i];
+    if (v.placeId === pid && v.lat !== null && v.lng !== null) {
+      sumLat += v.lat;
+      sumLng += v.lng;
+      n++;
+    }
+  }
+  if (!n) return null;
+  return { lat: sumLat / n, lng: sumLng / n };
+}
+
+/**
+ * その日の「家を出た時刻」と「家に帰った時刻」を返す。
+ * 出発 = 始業時刻の前後4時間以内にある自宅滞在の終了のうち、始業に最も近いもの。
+ * 帰宅 = 終業時刻の前後4時間以内にある自宅滞在の開始のうち、終業に最も近いもの。
+ * 勤務時刻は15分単位に丸められており、実際の出発・帰宅が始業・終業の前後に
+ * 数分ずれることがあるため、単純な前後比較ではなく「最も近いもの」を採る。
+ * 昼休みに自宅へ寄るような日でも、出発は朝の終了、帰宅は夕方の開始が
+ * それぞれ最も近くなるため、この選び方で朝と夕方に寄る。
+ * どちらか欠ける場合は null（呼び出し側で勤務時間帯の計算へフォールバック）。
+ */
+function findHomeWindow(workStart, workEnd) {
+  if (!locationVisits || (!homeFix && !homePlaceId)) return null;
+  var RANGE_MS = 4 * 60 * 60 * 1000;
+  var dep = null;
+  var depDiff = Infinity;
+  var ret = null;
+  var retDiff = Infinity;
+  for (var i = 0; i < locationVisits.length; i++) {
+    var v = locationVisits[i];
+    if (!isHomeVisit(v)) continue;
+    var endDiff = Math.abs(v.end.getTime() - workStart.getTime());
+    if (endDiff <= RANGE_MS && endDiff < depDiff) {
+      depDiff = endDiff;
+      dep = v.end;
+    }
+    var startDiff = Math.abs(v.start.getTime() - workEnd.getTime());
+    if (startDiff <= RANGE_MS && startDiff < retDiff) {
+      retDiff = startDiff;
+      ret = v.start;
+    }
+  }
+  if (dep && ret && ret.getTime() > dep.getTime()) {
+    return { start: dep, end: ret };
+  }
+  return null;
+}
+
+/**
  * 抽出結果の1行（date: "YYYY-MM-DD", start/end: "HH:MM"、日本時間前提）に対し、
- * その勤務時間帯と重なる「移動」セグメントの距離を合算してkm単位で返す。
+ * 「家を出てから家に帰るまで」と重なる「移動」セグメントの距離を合算して
+ * km単位で返す（2026-12-03 本人の決定で、勤務時間帯だけの集計から変更。
+ * 家→最初の勤務地、最後の勤務地→家 の移動も含めるため）。
+ * 自宅区間を特定できない行は、従来どおり勤務時間帯と重なる移動で計算する。
+ * 端数は1日の合計に対してコンマ以下切り上げ（整数km）。
  * 位置情報データが未アップロード、または時刻が不正な行は null を返す
  * （0kmとの区別のため。0kmは「データはあるが移動が無かった」ことを表す）。
  */
@@ -119,15 +311,25 @@ function computeTravelKmForRow(row) {
   var workEnd = new Date(row.date + 'T' + row.end + ':00+09:00');
   if (isNaN(workStart.getTime()) || isNaN(workEnd.getTime())) return null;
 
+  var windowStart = workStart;
+  var windowEnd = workEnd;
+  var homeWindow = findHomeWindow(workStart, workEnd);
+  if (homeWindow) {
+    windowStart = homeWindow.start;
+    windowEnd = homeWindow.end;
+  }
+
   var totalMeters = 0;
   for (var i = 0; i < locationActivities.length; i++) {
     var act = locationActivities[i];
     // 区間が少しでも重なっていれば対象にする
-    if (act.start < workEnd && act.end > workStart) {
+    if (act.start < windowEnd && act.end > windowStart) {
       totalMeters += act.distanceMeters;
     }
   }
-  return Math.round(totalMeters / 100) / 10; // km, 小数点1桁
+  // コンマ以下切り上げ。浮動小数点の誤差で整数ちょうどが繰り上がらないよう
+  // ごく小さい値を引いてから切り上げる
+  return Math.ceil(totalMeters / 1000 - 1e-9);
 }
 
 /** 位置情報データがあれば、全抽出行に travelKm を計算して付与する */
@@ -157,17 +359,30 @@ function handleLocationFileSelected() {
     try {
       var data = JSON.parse(e.target.result);
       locationActivities = extractLocationActivities(data);
+      locationVisits = extractLocationVisits(data);
+      homePlaceId = detectHomePlaceId(locationVisits);
+      detectedHomeCenter = detectHomeCenter(locationVisits);
+      renderHomeFixStatus();
       if (!locationActivities.length) {
         setStatus('位置情報ファイルを読み込みましたが、移動区間のデータが見つかりませんでした。ファイル形式が想定と異なる可能性があります。', 'warning');
         return;
       }
-      setStatus('位置情報ファイルを解析しました（移動区間: ' + locationActivities.length + '件）。', 'success');
+      setStatus('位置情報ファイルを解析しました（移動区間: ' + locationActivities.length + '件）。' +
+        (homeFix
+          ? '自宅は固定設定で判定します。移動距離は家を出てから帰るまでで計算します。'
+          : homePlaceId
+            ? '自宅を自動判定しました。移動距離は家を出てから帰るまでで計算します。'
+            : '自宅を判定できなかったため、移動距離は勤務時間帯で計算します。'), 'success');
       if (extractedRows.length) {
         applyTravelDistances();
         renderPreview(extractedRows);
       }
     } catch (err) {
       locationActivities = null;
+      locationVisits = null;
+      homePlaceId = null;
+      detectedHomeCenter = null;
+      renderHomeFixStatus();
       setStatus('位置情報ファイルの解析に失敗しました: ' + err.message, 'error');
     }
   };
@@ -175,6 +390,61 @@ function handleLocationFileSelected() {
     setStatus('位置情報ファイルの読み込みに失敗しました。', 'error');
   };
   reader.readAsText(file, 'utf-8');
+}
+
+/** 自宅の固定状態の表示とボタンの出し分けを現在の状態に合わせる */
+function renderHomeFixStatus() {
+  var statusEl = document.getElementById('home-fix-status');
+  var setBtn = document.getElementById('home-fix-set-button');
+  var clearBtn = document.getElementById('home-fix-clear-button');
+  if (!statusEl || !setBtn || !clearBtn) return;
+  if (homeFix) {
+    statusEl.textContent = '自宅: 固定済み（半径' + homeFix.radiusM + 'mで判定します）';
+    setBtn.style.display = 'none';
+    clearBtn.style.display = '';
+  } else if (detectedHomeCenter) {
+    statusEl.textContent = '自宅: 自動判定中（固定すると判定が安定します）';
+    setBtn.style.display = '';
+    clearBtn.style.display = 'none';
+  } else {
+    statusEl.textContent = '自宅: 自動判定（固定されていません。タイムラインを読み込むと固定できます）';
+    setBtn.style.display = 'none';
+    clearBtn.style.display = 'none';
+  }
+}
+
+/** 固定の付け外しの後に、表示と計算済みの距離を作り直す */
+function refreshAfterHomeFixChange() {
+  renderHomeFixStatus();
+  if (extractedRows.length) {
+    applyTravelDistances();
+    renderPreview(extractedRows);
+  }
+}
+
+function handleHomeFixSet() {
+  if (!detectedHomeCenter) return;
+  homeFix = {
+    lat: detectedHomeCenter.lat,
+    lng: detectedHomeCenter.lng,
+    radiusM: HOME_FIX_RADIUS_M
+  };
+  try {
+    localStorage.setItem(HOME_FIX_STORAGE_KEY, JSON.stringify(homeFix));
+  } catch (e) {
+    // 保存できない環境では今回の表示中だけ有効な固定として扱う
+  }
+  refreshAfterHomeFixChange();
+  setStatus('自宅を固定しました。以後の移動距離は固定した自宅で判定します。', 'success');
+}
+
+function handleHomeFixClear() {
+  homeFix = null;
+  try {
+    localStorage.removeItem(HOME_FIX_STORAGE_KEY);
+  } catch (e) { /* 削除できない場合も表示上の固定は外す */ }
+  refreshAfterHomeFixChange();
+  setStatus('自宅の固定を解除しました。自動判定に戻ります。', 'success');
 }
 
 function setStatus(message, kind) {
@@ -583,6 +853,10 @@ document.addEventListener('DOMContentLoaded', function () {
       handleLocationFileSelected();
     }
   });
+
+  document.getElementById('home-fix-set-button').addEventListener('click', handleHomeFixSet);
+  document.getElementById('home-fix-clear-button').addEventListener('click', handleHomeFixClear);
+  renderHomeFixStatus();
 
   document.getElementById('extract-button').addEventListener('click', handleUpload);
   document.getElementById('commit-button').addEventListener('click', handleCommit);

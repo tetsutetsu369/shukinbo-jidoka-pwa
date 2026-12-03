@@ -49,13 +49,18 @@
           <label>Googleタイムライン（位置情報・任意）</label>
           <div class="dropzone" id="location-dropzone">
             <input type="file" id="location-file-input" accept=".json">
-            <span id="location-dropzone-label">タイムラインのJSONファイルをドラッグ、またはクリックして選択（現場間の移動距離を自動計算します）</span>
+            <span id="location-dropzone-label">タイムラインのJSONファイルをドラッグ、またはクリックして選択（家を出てから帰るまでの移動距離を自動計算します）</span>
             <div class="filename" id="location-filename-display"></div>
           </div>
           <div class="hint-text">
             Androidでは、端末の設定 → 位置情報 → 位置情報サービス → タイムライン → タイムラインデータのエクスポートを開きます。通常はTimeline.jsonという名前のファイルを分かりやすい場所へ保存し、このアプリに戻って選択してください。
           </div>
           <a id="android-location-settings-link" class="settings-shortcut-link" href="intent:#Intent;action=android.settings.LOCATION_SOURCE_SETTINGS;end">📍 端末の位置情報の設定を開く</a>
+          <div class="hint-text">
+            <span id="home-fix-status">自宅: 自動判定（固定されていません）</span><br>
+            <button type="button" class="secondary" id="home-fix-set-button" style="display:none;">判定中の自宅を固定する</button>
+            <button type="button" class="secondary" id="home-fix-clear-button" style="display:none;">固定を解除する</button>
+          </div>
         </div>
       </div>
       <div id="status"></div>
