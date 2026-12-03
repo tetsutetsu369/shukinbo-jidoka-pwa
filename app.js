@@ -65,10 +65,17 @@ function describeModel(meta) {
   return name;
 }
 
-/** そのモデルの結果をそのまま信用してよいか。信用度の低い経路では注意を促す */
+/**
+ * そのモデルの結果をそのまま信用してよいか。信用度の低い経路では注意を促す。
+ * 一次候補は gemini-4-hydrogen（2026-12-03 切り替え）。二次候補の
+ * gemini-3.5-flash も実績のあるモデルのため一次扱いに含める。
+ * flash-lite は追従性が浅いことが実測されているため、落ちた場合は警告する。
+ */
 function isPrimaryModel(meta) {
-  return !!(meta && meta.model_used && meta.model_used.indexOf('gemini-3.5-flash') >= 0
-    && meta.model_used.indexOf('flash-lite') < 0);
+  if (!meta || !meta.model_used) return false;
+  if (meta.model_used.indexOf('flash-lite') >= 0) return false;
+  return meta.model_used.indexOf('gemini-4-hydrogen') >= 0
+    || meta.model_used.indexOf('gemini-3.5-flash') >= 0;
 }
 
 // ===== UI ロジック =====
