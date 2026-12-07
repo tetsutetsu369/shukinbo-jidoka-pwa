@@ -198,13 +198,14 @@ button.secondary:hover:not(:disabled) { background: #eef1ff; }
   background: #fff;
 }
 
-.entry-row1, .entry-row2, .entry-row3 {
+.entry-row1, .entry-row2, .entry-row3, .entry-row4 {
   display: flex;
   align-items: center;
   gap: 0.6em;
   flex-wrap: wrap;
 }
 .entry-row1, .entry-row2 { margin-bottom: 0.4em; }
+.entry-row4 { margin-top: 0.4em; }
 
 .entry-date {
   font-size: 0.85em;
@@ -269,6 +270,33 @@ button.secondary:hover:not(:disabled) { background: #eef1ff; }
   outline: 2px solid var(--accent);
   outline-offset: -1px;
   background: #fff;
+}
+
+.entry-outside {
+  font-size: 0.82em;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: #f0f2fc;
+  border-radius: 6px;
+  padding: 0.15em 0.5em;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.entry-outside-value {
+  display: inline-block;
+  min-width: 1.2em;
+  border-radius: 4px;
+  padding: 0 0.15em;
+  margin: 0 -0.15em;
+}
+.entry-outside-value:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  background: #fff;
+}
+.entry-gap-note {
+  font-size: 0.78em;
+  color: var(--text-muted);
 }
 
 .entry-icons { display: flex; gap: 0.3em; flex-shrink: 0; }

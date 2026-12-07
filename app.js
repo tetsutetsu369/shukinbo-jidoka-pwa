@@ -347,6 +347,150 @@ function applyTravelDistances() {
   });
 }
 
+// ===== 作業区間の空き時間（時間外）の計算 =====
+
+/** "HH:MM" を0時からの分に変換する。不正・空文字列は null */
+function timeToMinutes(str) {
+  if (typeof str !== 'string') return null;
+  var m = str.match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+/**
+ * その日の作業区間（row.segments）の間にある「空き時間」を求め、
+ * タイムラインで測れた移動時間を差し引いた残りを「時間外」の候補にする。
+ *
+ * 空き時間は全部が余白ではなく、移動と昼休憩が混ざっている（本人の指摘）。
+ * そのため内訳を分けて計算する:
+ *   空き時間 − 移動（タイムラインの activity と重なる分） ＝ 滞在
+ *   滞在のうち昼休憩帯（12:00〜13:00）にかかる分は、シート側の休憩（G列）が
+ *   一律1時間を引くため、最大60分までを昼休憩分として差し引く。
+ *   残りが時間外（シートのF列）の候補になる。
+ *
+ * 戻り値:
+ *   hasSegments     segments 自体があるか（旧経路・旧モデルでは無い）
+ *   unknownBoundary 境目の時刻が本文に無い区間があり、自動計算できない
+ *   gapMinutes      空き時間の合計（移動・休憩込み）
+ *   travelMinutes   空き時間中の移動時間（タイムライン未読込なら null）
+ *   lunchMinutes    昼休憩として差し引いた分
+ *   outsideMinutes  時間外の候補（自動計算できない場合は null）
+ */
+function computeGapInfo(row) {
+  var info = {
+    hasSegments: false,
+    unknownBoundary: false,
+    gapMinutes: 0,
+    travelMinutes: null,
+    lunchMinutes: 0,
+    outsideMinutes: null
+  };
+  var segments = row.segments;
+  if (!Array.isArray(segments) || !segments.length) return info;
+  info.hasSegments = true;
+
+  // 時刻がそろっている区間だけを集める。片側でも欠ける区間がある日は、
+  // 空き時間の境目が確定できないため自動計算しない（手入力に倒す）
+  var blocks = [];
+  for (var i = 0; i < segments.length; i++) {
+    var sMin = timeToMinutes(segments[i].start);
+    var eMin = timeToMinutes(segments[i].end);
+    if (sMin === null || eMin === null || eMin <= sMin) {
+      if (segments.length > 1) info.unknownBoundary = true;
+      continue;
+    }
+    blocks.push({ start: sMin, end: eMin });
+  }
+  if (info.unknownBoundary) return info;
+  if (blocks.length < 2) {
+    info.outsideMinutes = 0;
+    if (locationActivities) info.travelMinutes = 0;
+    return info;
+  }
+
+  // 重なる・接する区間を結合してから、区間の間を空き時間とする
+  blocks.sort(function (a, b) { return a.start - b.start; });
+  var merged = [blocks[0]];
+  for (var j = 1; j < blocks.length; j++) {
+    var cur = merged[merged.length - 1];
+    if (blocks[j].start <= cur.end) {
+      if (blocks[j].end > cur.end) cur.end = blocks[j].end;
+    } else {
+      merged.push(blocks[j]);
+    }
+  }
+
+  var gaps = [];
+  for (var k = 0; k + 1 < merged.length; k++) {
+    if (merged[k + 1].start > merged[k].end) {
+      gaps.push({ start: merged[k].end, end: merged[k + 1].start });
+    }
+  }
+  if (!gaps.length) {
+    info.outsideMinutes = 0;
+    if (locationActivities) info.travelMinutes = 0;
+    return info;
+  }
+  info.gapMinutes = gaps.reduce(function (sum, g) { return sum + (g.end - g.start); }, 0);
+
+  // タイムラインが無いと移動と滞在を分けられないため、候補は出さない
+  if (!locationActivities) return info;
+
+  function dateAt(minutes) {
+    var hh = String(Math.floor(minutes / 60)).padStart(2, '0');
+    var mm = String(minutes % 60).padStart(2, '0');
+    return new Date(row.date + 'T' + hh + ':' + mm + ':00+09:00');
+  }
+
+  var totalTravel = 0;
+  var totalStay = 0;
+  var lunchStay = 0;
+  var LUNCH_START = 12 * 60;
+  var LUNCH_END = 13 * 60;
+  gaps.forEach(function (g) {
+    var wStart = dateAt(g.start);
+    var wEnd = dateAt(g.end);
+    var travelMs = 0;
+    locationActivities.forEach(function (act) {
+      if (act.start < wEnd && act.end > wStart) {
+        var s = act.start > wStart ? act.start : wStart;
+        var e = act.end < wEnd ? act.end : wEnd;
+        travelMs += e.getTime() - s.getTime();
+      }
+    });
+    var travel = Math.round(travelMs / 60000);
+    var stay = Math.max(0, (g.end - g.start) - travel);
+    totalTravel += travel;
+    totalStay += stay;
+    if (g.start < LUNCH_END && g.end > LUNCH_START) lunchStay += stay;
+  });
+  info.travelMinutes = totalTravel;
+
+  // 休憩（G列）は「始業<12:00 かつ 終業>=12:00」の日に一律1時間を引く数式。
+  // その条件に当たる日だけ、昼休憩帯にかかる滞在を最大60分まで昼休憩分とする
+  var rowStart = timeToMinutes(row.start);
+  var rowEnd = timeToMinutes(row.end);
+  if (rowStart !== null && rowEnd !== null && rowStart < LUNCH_START && rowEnd >= LUNCH_START) {
+    info.lunchMinutes = Math.min(60, lunchStay);
+  }
+  info.outsideMinutes = Math.max(0, totalStay - info.lunchMinutes);
+  return info;
+}
+
+/**
+ * 全抽出行に時間外の候補（outsideMinutes）と内訳（gapInfo）を付与する。
+ * 本人がプレビューで手直しした行（outsideEdited）は上書きしない。
+ */
+function applyOutsideMinutes() {
+  extractedRows.forEach(function (row) {
+    var info = computeGapInfo(row);
+    row.gapInfo = info;
+    if (!row.outsideEdited) {
+      row.outsideMinutes = info.outsideMinutes;
+    }
+  });
+}
+
 function updateLocationFilenameDisplay() {
   if (locationFileInput.files.length) {
     locationFilenameDisplay.textContent = '選択中: ' + locationFileInput.files[0].name;
@@ -382,6 +526,7 @@ function handleLocationFileSelected() {
             : '自宅を判定できなかったため、移動距離は勤務時間帯で計算します。'), 'success');
       if (extractedRows.length) {
         applyTravelDistances();
+        applyOutsideMinutes();
         renderPreview(extractedRows);
       }
     } catch (err) {
@@ -425,6 +570,7 @@ function refreshAfterHomeFixChange() {
   renderHomeFixStatus();
   if (extractedRows.length) {
     applyTravelDistances();
+    applyOutsideMinutes();
     renderPreview(extractedRows);
   }
 }
@@ -497,6 +643,7 @@ function handleUpload() {
         document.getElementById('extract-button').disabled = false;
         extractedRows = rows;
         applyTravelDistances();
+        applyOutsideMinutes();
         renderPreview(rows);
         var modelName = describeModel(lastMeta);
         var msg = '抽出が完了しました（' + rows.length + '件・使用モデル: ' + modelName + '）。';
@@ -547,6 +694,52 @@ function makeEditableTravelSpan(row) {
     span.textContent = (row.travelKm === undefined || row.travelKm === null) ? '' : String(row.travelKm);
   });
   return span;
+}
+
+/**
+ * 時間外（outsideMinutes・分）用の編集可能スパン。空欄なら null
+ * （＝シートのF列に書かない）。編集した行は outsideEdited を立て、
+ * 再計算で候補に上書きされないようにする。
+ */
+function makeEditableOutsideSpan(row) {
+  var span = document.createElement('span');
+  span.className = 'entry-outside-value';
+  span.contentEditable = 'true';
+  span.textContent = (row.outsideMinutes === undefined || row.outsideMinutes === null) ? '' : String(row.outsideMinutes);
+  span.addEventListener('blur', function () {
+    var text = span.textContent.trim();
+    if (text === '') {
+      row.outsideMinutes = null;
+    } else {
+      var num = Number(text);
+      if (!isNaN(num) && num >= 0) {
+        row.outsideMinutes = Math.round(num);
+        row.outsideEdited = true;
+      }
+    }
+    span.textContent = (row.outsideMinutes === undefined || row.outsideMinutes === null) ? '' : String(row.outsideMinutes);
+  });
+  return span;
+}
+
+/** 時間外の内訳を短い注記にする（自動計算できない理由もここに出す） */
+function gapNoteText(row) {
+  var info = row.gapInfo;
+  if (!info || !info.hasSegments) {
+    return '（区間データがないため自動計算なし・手入力）';
+  }
+  if (info.unknownBoundary) {
+    return '（区間の境目の時刻が本文に無いため自動計算できません）';
+  }
+  if (!info.gapMinutes) {
+    return '（区間の間に空き時間はありません）';
+  }
+  if (info.travelMinutes === null) {
+    return '（空き' + info.gapMinutes + '分。タイムライン未読込のため移動と分けられません）';
+  }
+  var parts = ['空き' + info.gapMinutes + '分', '移動' + info.travelMinutes + '分'];
+  if (info.lunchMinutes) parts.push('昼休憩' + info.lunchMinutes + '分');
+  return '（' + parts.join(' − ') + '）';
 }
 
 function renderPreview(rows) {
@@ -646,6 +839,22 @@ function renderPreview(rows) {
 
     row3.appendChild(iconGroup);
     card.appendChild(row3);
+
+    // 4行目: 時間外（編集可・分単位） + 空き時間の内訳
+    var row4 = document.createElement('div');
+    row4.className = 'entry-row4';
+    var outsideWrap = document.createElement('span');
+    outsideWrap.className = 'entry-outside';
+    outsideWrap.title = '現場間の空き時間のうち、移動と昼休憩を除いた時間外（分）。シートの「時間外」列に書かれます（クリックして編集できます）';
+    outsideWrap.appendChild(document.createTextNode('⏸ 時間外 '));
+    outsideWrap.appendChild(makeEditableOutsideSpan(row));
+    outsideWrap.appendChild(document.createTextNode('分'));
+    row4.appendChild(outsideWrap);
+    var gapNote = document.createElement('span');
+    gapNote.className = 'entry-gap-note';
+    gapNote.textContent = gapNoteText(row);
+    row4.appendChild(gapNote);
+    card.appendChild(row4);
 
     // notesは短い文言なので常時表示（あれば）
     if (row.notes) {
