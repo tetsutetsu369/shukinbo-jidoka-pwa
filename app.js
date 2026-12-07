@@ -374,8 +374,17 @@ function timeToMinutes(str) {
  *   gapMinutes      空き時間の合計（移動・休憩込み）
  *   travelMinutes   空き時間中の移動時間（タイムライン未読込なら null）
  *   lunchMinutes    昼休憩として差し引いた分
+ *   rawOutsideMinutes 丸める前の時間外（自動計算できない場合は null）
  *   outsideMinutes  時間外の候補（自動計算できない場合は null）
+ *
+ * 計上の粒度は本人の決定（2026-12-07）: 1時間未満は計上せず0、
+ * 1時間以上は1時間単位に四捨五入する。
  */
+function quantizeOutsideMinutes(minutes) {
+  if (minutes === null || minutes === undefined) return minutes;
+  if (minutes < 60) return 0;
+  return Math.round(minutes / 60) * 60;
+}
 function computeGapInfo(row) {
   var info = {
     hasSegments: false,
@@ -383,6 +392,7 @@ function computeGapInfo(row) {
     gapMinutes: 0,
     travelMinutes: null,
     lunchMinutes: 0,
+    rawOutsideMinutes: null,
     outsideMinutes: null
   };
   var segments = row.segments;
@@ -403,6 +413,7 @@ function computeGapInfo(row) {
   }
   if (info.unknownBoundary) return info;
   if (blocks.length < 2) {
+    info.rawOutsideMinutes = 0;
     info.outsideMinutes = 0;
     if (locationActivities) info.travelMinutes = 0;
     return info;
@@ -427,6 +438,7 @@ function computeGapInfo(row) {
     }
   }
   if (!gaps.length) {
+    info.rawOutsideMinutes = 0;
     info.outsideMinutes = 0;
     if (locationActivities) info.travelMinutes = 0;
     return info;
@@ -473,7 +485,8 @@ function computeGapInfo(row) {
   if (rowStart !== null && rowEnd !== null && rowStart < LUNCH_START && rowEnd >= LUNCH_START) {
     info.lunchMinutes = Math.min(60, lunchStay);
   }
-  info.outsideMinutes = Math.max(0, totalStay - info.lunchMinutes);
+  info.rawOutsideMinutes = Math.max(0, totalStay - info.lunchMinutes);
+  info.outsideMinutes = quantizeOutsideMinutes(info.rawOutsideMinutes);
   return info;
 }
 
@@ -699,7 +712,8 @@ function makeEditableTravelSpan(row) {
 /**
  * 時間外（outsideMinutes・分）用の編集可能スパン。空欄なら null
  * （＝シートのF列に書かない）。編集した行は outsideEdited を立て、
- * 再計算で候補に上書きされないようにする。
+ * 再計算で候補に上書きされないようにする。手入力の値も自動計算と
+ * 同じ粒度（1時間未満は0、1時間以上は1時間単位に四捨五入）にそろえる。
  */
 function makeEditableOutsideSpan(row) {
   var span = document.createElement('span');
@@ -713,7 +727,7 @@ function makeEditableOutsideSpan(row) {
     } else {
       var num = Number(text);
       if (!isNaN(num) && num >= 0) {
-        row.outsideMinutes = Math.round(num);
+        row.outsideMinutes = quantizeOutsideMinutes(Math.round(num));
         row.outsideEdited = true;
       }
     }
@@ -739,7 +753,12 @@ function gapNoteText(row) {
   }
   var parts = ['空き' + info.gapMinutes + '分', '移動' + info.travelMinutes + '分'];
   if (info.lunchMinutes) parts.push('昼休憩' + info.lunchMinutes + '分');
-  return '（' + parts.join(' − ') + '）';
+  var note = '（' + parts.join(' − ') + '）';
+  if (info.rawOutsideMinutes !== null && info.rawOutsideMinutes !== undefined &&
+      info.outsideMinutes !== null && info.rawOutsideMinutes !== info.outsideMinutes) {
+    note = note.slice(0, -1) + '、計算値' + info.rawOutsideMinutes + '分→' + info.outsideMinutes + '分）';
+  }
+  return note;
 }
 
 function renderPreview(rows) {
@@ -845,7 +864,7 @@ function renderPreview(rows) {
     row4.className = 'entry-row4';
     var outsideWrap = document.createElement('span');
     outsideWrap.className = 'entry-outside';
-    outsideWrap.title = '現場間の空き時間のうち、移動と昼休憩を除いた時間外（分）。シートの「時間外」列に書かれます（クリックして編集できます）';
+    outsideWrap.title = '現場間の空き時間のうち、移動と昼休憩を除いた時間外（分）。1時間未満は0、1時間以上は1時間単位に四捨五入されます。シートの「時間外」列に書かれます（クリックして編集できます）';
     outsideWrap.appendChild(document.createTextNode('⏸ 時間外 '));
     outsideWrap.appendChild(makeEditableOutsideSpan(row));
     outsideWrap.appendChild(document.createTextNode('分'));
